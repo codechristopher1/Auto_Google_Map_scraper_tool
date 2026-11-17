@@ -1,31 +1,28 @@
-
 from rich import print 
-from dataclasses import dataclass, asdict, fields
-from parsel import Selector
+from dataclasses import asdict 
+
 
 import argparse # To create a CLI
-import pandas as pd
-import csv
-
-from typing import Optional
+from playwright.sync_api import TimeoutError
 from playwright.sync_api import sync_playwright
 
+from helpers import save_to_csv
+from helpers import append_to_csv
+from helpers import get_business_page
+from helpers import handle_google_consent
+from helpers import scrape_business_details
 
-
-@dataclass
-class Contacts:
-	Bussiness_name: Optional[str]= None
-	Location:Optional[str]= None
-	Phonenumber: Optional[str]= None
-	Website_url: Optional[str]= None
 
 
 def get_response(url, page, search_for):
+
 	try:
 		page.goto(url,timeout=60000)
-		page.wait_for_timeout(5000)
+		page.wait_for_timeout(3000)
 
-		page.fill('//input[@id="searchboxinput"]', search_for)
+		handle_google_consent(page)
+
+		page.fill('//input[@class="UGojuc fontBodyMedium EmSKud lpggsf "]', search_for)
 		page.wait_for_timeout(3000)
 	
 		page.keyboard.press('Enter')
@@ -33,170 +30,160 @@ def get_response(url, page, search_for):
 
 		return get_listings(page)
 
-
-
 	except Exception as e:
 		print('Error Getting Response:', e)
 
-
-def dataframe(results):
-	return pd.json_normalize(result for result in results)
-
-
-def send_request(url, page):
-	try:
-		page.goto(url,timeout=60000)
-		page.wait_for_timeout(5000)
-
-		html= page.content()
-		if html:
-			print('200')
-		else:
-			print('Bad request!')
-
-
-	except Exception as e:
-		print(f'Error Sending request!')
-
-
-def get_cpa_email(page):
-	pass
-	# try:
-	# 	if page.
-
-
-def save_to_csv(results, filename):
-	dataframe(results).to_csv(f'{filename}.csv', index=False)
-	print(f'{filename} has been created successfully.')
-
-
-def get_links(filename):
-	try:
-		with open(filename, "r", encoding="utf-8") as f:
-			data= csv.reader(f)
-			weblinks= set()
-
-			next(data, None) 
-			# Print each row in the CSV file
-			for row in data:
-				websites= row[1]
-				weblinks.add(websites)
-
-		return weblinks
-
-	except Exception as e:
-		print(f'Error Open csv file: {e}')
-
-
 def get_listings(page):
 	"""
-    Extracts phone numbers and website URLs from a list of business listings on a web page.
+    Clicks through Google Maps listings, scrapes each business,
+    filters out businesses without both a phone number and website,
+    and saves the results to a CSV.
+  """
 
-    The function scrolls through the page, dynamically loading more listings as needed. 
-    For each new listing, it extracts the phone number and website URL (if available) 
-    and appends them to the results list. It stops scrolling when no new listings are found 
-    or the end of the listings is reached.
-
-    Args:
-        page: A Playwright Page object representing the browser page to scrape.
-
-    Returns:
-        list: A list of dictionaries containing extracted phone numbers and website URLs. 
-              Example:
-              [
-                  {"Phonenumber": "+1 123-456-7890"},
-                  {"Link": "https://example.com"}
-              ]
-    """
-	
 	results = []
-	seen_numbers = set()
-	page.hover('(//div[@class="Nv2PK tH5CWc THOPZb "])[1]')
-	end= page.locator('//span[@class="HlvSq"]')
-	processed_count = 0 
-	previous_count = 0
-	# max_listings_to_scrape = 4
+	seen_prospects = set()
+
+	page.wait_for_selector('//a[@class="hfpxzc"]', timeout=15000)
+	previous_count = 0 
+	stable_rounds = 0
+	processed_count= 0
+	max_stable_rounds = 4
+	max_listings = 5
 	
 	while True:
 		try:
-			page.mouse.wheel(0, 10000)
-			page.wait_for_timeout(3000)
+			
+			cards = page.locator('//a[@class="hfpxzc"]')
+			current_count = cards.count()
+
+			if current_count == 0:
+				print("No listings found.")
+				break
 	
-			if page.locator('//div[@class="Nv2PK tH5CWc THOPZb "]'):
-				listings= page.locator('//div[@class="Nv2PK tH5CWc THOPZb "]').all()
-				total_listings = len(listings)
-				
+			print(f"Total Listings Loaded: {current_count}")
 
-				if end.count() > 0 and end.inner_text() == "You've reached the end of the list." or total_listings == previous_count:
-					print("No new listings Found.")
-					break
-				print(f'Total Scraped: {total_listings}')
+     	# Detect when scrolling no longer loads new businesses
+			if current_count > previous_count:
+				previous_count = current_count
+				stable_rounds = 0
+			else:
+				stable_rounds += 1
 
-				for i in range(processed_count, total_listings):
-					listing= listings[i]
-					page.wait_for_timeout(3000)
+			if stable_rounds >= max_stable_rounds:
+				print("Listings stopped increasing.")
+				break
 
-					try:
-						bussiness_name= listing.locator('xpath=//div[@class="qBF1Pd fontHeadlineSmall "]').inner_text()
-					except:
-						bussiness_name= None
+			print(f"Total Scraped: {current_count}")
 
-					try:		
-						location= listing.locator('xpath=//div[@class="UaQhfb fontBodyMedium"]/div[@class="W4Efsd"]/div//span[@class="google-symbols"]/following::span[position()=3]').inner_text()
-					except:
-						location= None
+			for i in range(processed_count, current_count):
+				# if len(results) >= max_listings:
+				# 	break
 
-					try:
-						phone_number= listing.locator('xpath=//span[@class="UsdlK"]').inner_text()
-					except:
-						phone_number=None
+				print(f"Processing listing {i+1}")
 
-					try:
-						website_url= listing.locator('xpath=//a[@class="lcr4fd S9kvJb "]').get_attribute("href")
-					except:
-						website_url= None
+				card = cards.nth(i)
 
+				try:
+					card.click()
+					page.wait_for_timeout(2500)
+	
+					contact = scrape_business_details(page)
+	
+					if contact is None:
+						continue
+	
+					key = (
+						contact.Bussiness_name,
+						contact.Location,
+						contact.Phonenumber,
+						contact.Website_url,
+						contact.Ratings,
+						contact.Reviews,
+						# contact.Opens_at,
+					)
 
-					if phone_number and phone_number not in seen_numbers:
-						seen_numbers.add(phone_number)
-						new_item= Contacts(Bussiness_name=bussiness_name, Location=location, Phonenumber=phone_number, Website_url= website_url)
-						results.append(asdict(new_item))
-						print(f'✅ Added: {new_item}')
-
+					if key not in seen_prospects:
+						seen_prospects.add(key)
+						results.append(asdict(contact))
+						print(f"✅ Added: {contact.Bussiness_name}")
 					else:
-						print('Duplicate or missing phone number.')
-				
-				
-				processed_count = total_listings
-				previous_count = total_listings
+						print("Duplicate skipped.")
 
+				except Exception as e:
+					print(f"Error processing listing {i}: {e}")
+
+			# if len(results) >= max_listings:
+			# 	break
+
+			processed_count = current_count
+			previous_count = current_count
+
+			# Scroll to load more listings
+			results_panel = page.locator('//div[contains(@role,"feed")]')
+
+			results_panel.evaluate(
+				"(element) => element.scrollBy(0, 3000)"
+			)
+
+			page.wait_for_timeout(2500)
 
 		except Exception as e:
 			print(f'Error Getting Googlemap listings: {e}')
-			
-	print(results)
-	save_to_csv(results, 'CPA_Contacts')
+			break
+
+	if results:
+		print(f"\nSaving {len(results)} businesses...")
+		print(results)
+		save_to_csv(results, "Dentist_NY_Contacts")
+	else:
+		print("No businesses with both phone number and website were found.")
+
 	return results
 
 
-def main(search_for):
-
+#Scrape business data page
+def main(search_for=None):
 	with sync_playwright() as p:
-		browser= p.chromium.launch(headless=False)
-		page= browser.new_page()
-		url= 'https://www.google.com/maps'
+		context = p.chromium.launch_persistent_context(
+			user_data_dir="./playwright_profile",
+			headless=False,
+		)
 
-		resp= get_response(url, page, search_for)
+		page = context.new_page()
+		url = 'https://www.google.com/search?q=Signature+Dental+Group&sca_esv=3091aafe0b9f6d1a&biw=1280&bih=598&sxsrf=APpeQnsP8syXgrbXBUK6Xr5EaEa52-oyHQ%3A1783960580593&ei=BBRVaqzmI4fx7_UP8NCYgQw&ved=0ahUKEwis-MuFi9CVAxWH-LsIHXAoJsAQ4dUDCBA&uact=5&oq=Signature+Dental+Group&gs_lp=Egxnd3Mtd2l6LXNlcnAiFlNpZ25hdHVyZSBEZW50YWwgR3JvdXAyCxAAGIAEGIoFGJECMgoQABiABBgUGIcCMgUQABiABDIFEAAYgAQyBRAAGIAEMgUQABiABDIKEAAYgAQYFBiHAjIFEAAYgAQyBRAAGIAEMgsQABiABBiKBRiGA0joAlAAWABwAHgBkAEAmAHGAqABxgKqAQMzLTG4AQPIAQD4AQL4AQGYAgGgAs0CmAMAkgcDMy0xoAeDBrIHAzMtMbgHzQLCBwMyLTHIBwWACAE&sclient=gws-wiz-serp#sv=CAwShwIKBmxjbF9wdhJBCgNwdnESOkNnc3ZaeTh4ZEdZd2NqWTNhQ0ljQ2haVGFXZHVZWFIxY21VZ1JHVnVkR0ZzSUVkeWIzVndFQUlZQXcSdQoDbHFpEm5DaFpUYVdkdVlYUjFjbVVnUkdWdWRHRnNJRWR5YjNWd1NPLXhydERsZ0lDQUNGb2tFQUFRQVJBQ0dBQVlBUmdDSWhaemFXZHVZWFIxY21VZ1pHVnVkR0ZzSUdkeWIzVndrZ0VIWkdWdWRHbHpkQRISCgN0YnMSC2xyZjohM3NJQUU9EhsKAXESFlNpZ25hdHVyZSBEZW50YWwgR3JvdXAaEmxvY2FsLXBsYWNlLXZpZXdlchgKIImW74wO'
+		resp= get_business_page(url, page)
+
+		result= []
+		result.append(asdict(resp))
+
+		if result:
+			print(result)
+			append_to_csv(result, 'vitsit_later_dental_leads')
+		else:
+			print("No businesses data was scraped.")
+		input(">>>")
+
+		context.close()
 		return resp
-		# cpa_web_links= get_links('Contact.csv')
-		# print(cpa_web_links)
 
-		# for link in cpa_web_links:
-			# resp= send_request(link, page)
+#scarpe google map listings
+# def main(search_for):
+#   with sync_playwright() as p:
+#     context = p.chromium.launch_persistent_context(
+# 	    user_data_dir="./playwright_profile",
+# 	    headless=False,
+# 		)
+
+#     page = context.new_page()
+#     url = 'https://www.google.com/maps'
+#     # input(">>>")
+#     resp = get_response(url, page, search_for)
+
+#     context.close()
+#     return resp
 
 
 if __name__== '__main__':
-
 	# Command-line argument parsing
 	parser= argparse.ArgumentParser()
 	parser.add_argument('-s', '--search', type=str, help='Search query')
@@ -207,6 +194,7 @@ if __name__== '__main__':
 	if args.location and args.search:
 		search_for= f'{args.search} in {args.location}'
 	else:
-		search_for= 'certified public accountant in Florida, USA'
+		search_for= 'clinics'
 
-	main(search_for)
+	# main(search_for)
+	main()

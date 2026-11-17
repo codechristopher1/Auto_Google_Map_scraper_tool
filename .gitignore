@@ -1,6 +1,8 @@
 __pycache__/
+playwright_profile/
 *.pyc
 *.pyo
 *.pyd
 venv/
 test.py
+.env
